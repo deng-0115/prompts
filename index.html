@@ -573,7 +573,10 @@ body[data-mode="grid"] #readerView { display: none; }
           const tombstones = parsed && Array.isArray(parsed.tombstones)
             ? parsed.tombstones.filter((t) => t && typeof t.id === 'string' && Number.isFinite(t.updatedAt)).map((t) => ({ id: t.id, updatedAt: t.updatedAt }))
             : [];
-          return { prompts, categories: cats, tombstones };
+          const catEvents = parsed && Array.isArray(parsed.catEvents)
+            ? parsed.catEvents.filter((e) => e && typeof e.name === 'string' && Number.isFinite(e.ts)).map((e) => ({ name: e.name, deleted: !!e.deleted, ts: e.ts }))
+            : [];
+          return { prompts, categories: cats, tombstones, catEvents };
         }
       }
     } catch (e) { console.warn('读取本地数据失败', e); }
@@ -586,7 +589,8 @@ body[data-mode="grid"] #readerView { display: none; }
       exportedAt: new Date().toISOString(),
       categories: state.categories,
       prompts: state.prompts,
-      tombstones: state.tombstones || []
+      tombstones: state.tombstones || [],
+      catEvents: state.catEvents || []
     };
   }
   /* 仅写 localStorage（页面加载时用，不触发文件/云同步） */
@@ -676,6 +680,7 @@ body[data-mode="grid"] #readerView { display: none; }
     prompts: [],
     categories: [],
     tombstones: [],   // 彻底删除的记录 {id, updatedAt}，用于多设备同步时避免“复活”
+    catEvents: [],   // 分类变更日志 [{name, deleted, ts}]，每个分类只留最新一条；让云同步知道分类被删过，不被远端合并回来“复活”
     view: 'all',      // all | fav | category
     category: null,
     search: '',
@@ -806,6 +811,7 @@ body[data-mode="grid"] #readerView { display: none; }
       state.prompts = (Array.isArray(parsed.prompts) ? parsed.prompts : []).filter((x) => x && typeof x === 'object').map(normalize);
       state.categories = Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : DEFAULT_CATEGORIES.slice();
       state.tombstones = Array.isArray(parsed.tombstones) ? parsed.tombstones : [];
+      state.catEvents = Array.isArray(parsed.catEvents) ? parsed.catEvents : [];
       syncCategories();
       save(); render();
       closeOverlay('dataOverlay');
@@ -877,7 +883,8 @@ body[data-mode="grid"] #readerView { display: none; }
     return {
       prompts: arr.filter((x) => x && typeof x === 'object').map(normalize),
       categories: (parsed && Array.isArray(parsed.categories) ? parsed.categories : []).filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim().slice(0, 16)),
-      tombstones: (parsed && Array.isArray(parsed.tombstones) ? parsed.tombstones : []).filter((t) => t && typeof t.id === 'string' && Number.isFinite(t.updatedAt)).map((t) => ({ id: t.id, updatedAt: t.updatedAt }))
+      tombstones: (parsed && Array.isArray(parsed.tombstones) ? parsed.tombstones : []).filter((t) => t && typeof t.id === 'string' && Number.isFinite(t.updatedAt)).map((t) => ({ id: t.id, updatedAt: t.updatedAt })),
+      catEvents: (parsed && Array.isArray(parsed.catEvents) ? parsed.catEvents : []).filter((e) => e && typeof e.name === 'string' && Number.isFinite(e.ts)).map((e) => ({ name: e.name, deleted: !!e.deleted, ts: e.ts }))
     };
   }
   async function gistPush() {
@@ -922,9 +929,12 @@ body[data-mode="grid"] #readerView { display: none; }
         state.prompts.push(it); map.set(it.id, it); added++;
       }
     });
-    remote.categories.forEach((c) => { if (!state.categories.includes(c)) state.categories.push(c); });
+    /* 分类删除事件（墓碑）先于远端分类合并生效，避免本机删掉的分类被远端旧数据“复活” */
+    const catChanged = mergeCatEvents(remote); // 注意不能用 || 连接：两步都必须执行
+    if (applyCatEvents()) catChanged = true;
+    remote.categories.forEach((c) => { if (!state.categories.includes(c) && !isCatDeleted(c)) state.categories.push(c); });
     state.tombstones = [...localTomb.entries()].map(([id, updatedAt]) => ({ id, updatedAt }));
-    return { changed: added + updated + dropped > 0, added, updated, dropped };
+    return { changed: added + updated + dropped > 0 || catChanged, added, updated, dropped };
   }
   async function syncNow(manual) {
     if (!gistReady()) { if (manual) toast('请先填写 Token 并创建或绑定 Gist'); return; }
@@ -1500,6 +1510,51 @@ body[data-mode="grid"] #readerView { display: none; }
   }
 
   /* ================= 分类管理（增 / 删 / 改名） ================= */
+  /* ---- 分类变更日志 ----
+     记录每个分类最近一次「创建 / 删除」事件。删除分类不留任何痕迹时，
+     云同步 mergeRemote 会把远端旧数据里的分类合并回来，导致删掉的分类“自动复活”。 */
+  function catEventOf(name) {
+    return (state.catEvents || []).find((e) => e && e.name === name) || null;
+  }
+  function recordCatEvent(name, deleted) {
+    state.catEvents = (state.catEvents || []).filter((e) => e && e.name !== name);
+    state.catEvents.push({ name, deleted: !!deleted, ts: Date.now() });
+  }
+  const isCatDeleted = (name) => { const e = catEventOf(name); return !!(e && e.deleted); };
+  /* 应用删除事件：移除对应分类，其 Prompt 移到兜底分类（与手动删除时的移动规则一致） */
+  function applyCatEvents() {
+    let changed = false;
+    (state.catEvents || []).forEach((e) => {
+      if (!e || !e.name || !e.deleted) return;
+      if (state.categories.includes(e.name)) {
+        state.categories = state.categories.filter((c) => c !== e.name);
+        changed = true;
+      }
+      const affected = state.prompts.filter((p) => p.category === e.name);
+      if (affected.length) {
+        const fallback = state.categories.includes('其他') ? '其他' : (state.categories[0] || '其他');
+        if (!state.categories.includes(fallback)) state.categories.push(fallback);
+        affected.forEach((p) => { p.category = fallback; });
+        changed = true;
+      }
+    });
+    return changed;
+  }
+  /* 合并远端分类事件：同名取 ts 较大者（跨设备并发创建/删除时，后发生的事件胜出） */
+  function mergeCatEvents(remote) {
+    let changed = false;
+    (remote && Array.isArray(remote.catEvents) ? remote.catEvents : []).forEach((re) => {
+      if (!re || typeof re.name !== 'string' || !Number.isFinite(re.ts)) return;
+      const local = catEventOf(re.name);
+      if (!local || re.ts > local.ts) {
+        state.catEvents = (state.catEvents || []).filter((e) => e && e.name !== re.name);
+        state.catEvents.push({ name: re.name, deleted: !!re.deleted, ts: re.ts });
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
   function syncCategories() {
     let changed = false;
     state.prompts.forEach((p) => {
@@ -1549,6 +1604,7 @@ body[data-mode="grid"] #readerView { display: none; }
     if (!name) { toast('请输入分类名称'); inp.focus(); return; }
     if (state.categories.includes(name)) { toast('这个分类已经存在'); inp.select(); return; }
     state.categories.push(name);
+    recordCatEvent(name, false);
     inp.value = '';
     save();
     render();
@@ -1569,6 +1625,8 @@ body[data-mode="grid"] #readerView { display: none; }
     state.categories[idx] = name;
     state.prompts.forEach((p) => { if (p.category === oldName) p.category = name; });
     if (state.view === 'category' && state.category === oldName) state.category = name;
+    recordCatEvent(oldName, true); // 重命名视为删除旧名 + 创建新名
+    recordCatEvent(name, false);
     renamingCat = null;
     save();
     render();
@@ -1600,10 +1658,11 @@ body[data-mode="grid"] #readerView { display: none; }
     if (affected.length) {
       movedTo = remaining.includes('其他') ? '其他' : (remaining[0] || '其他');
       if (!remaining.includes(movedTo)) remaining.push(movedTo);
-      affected.forEach((p) => { p.category = movedTo; });
+      affected.forEach((p) => { p.category = movedTo; p.updatedAt = Date.now(); }); // 更新时间戳，让“移动”也能随 Prompt 合并同步到其他设备
     }
     if (!remaining.length) remaining = ['其他'];
     state.categories = remaining;
+    recordCatEvent(name, true); // 记录删除事件（墓碑），云同步时不再被远端旧数据“复活”
     if (state.view === 'category' && state.category === name) {
       if (affected.length) { state.view = 'category'; state.category = movedTo; }
       else { state.view = 'all'; state.category = null; }
@@ -2192,11 +2251,14 @@ body[data-mode="grid"] #readerView { display: none; }
       state.categories = DEFAULT_CATEGORIES.slice();
       state.prompts = samplePrompts();
       state.tombstones = [];
+      state.catEvents = [];
     } else {
       state.categories = stored.categories && stored.categories.length ? stored.categories : DEFAULT_CATEGORIES.slice();
       state.prompts = stored.prompts; // 旧版字段已在 normalize 中迁移
       state.tombstones = stored.tombstones || [];
+      state.catEvents = stored.catEvents || [];
     }
+    applyCatEvents(); // 应用分类删除事件（兼容旧备份里残留的已删分类）
     syncCategories();
     // 回收站 30 天自动清理（清理即彻底删除，写入墓碑）
     const expireCut = Date.now() - 30 * 86400000;
