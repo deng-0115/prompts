@@ -314,7 +314,7 @@ body[data-mode="grid"] #readerView { display: none; }
         <button class="ms-btn" id="modeGrid" type="button" title="卡片视图"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>卡片</button>
         <button class="ms-btn" id="modeReader" type="button" title="阅读视图"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M4 12h16M4 18h13"/></svg>阅读</button>
       </div>
-      <button class="btn ghost" id="btnData" title="数据保护：本地文件 / 云同步 / 历史快照">数据<span class="dot" id="dataDot" style="display:none"></span></button>
+      <button class="btn ghost" id="btnData" title="数据保护：云端数据源 / 本地备份 / 历史快照">数据<span class="dot" id="dataDot" style="display:none"></span></button>
       <button class="btn ghost" id="btnImport" title="从 JSON 备份文件导入">导入</button>
       <button class="btn ghost" id="btnExport" title="导出全部 Prompt 为 JSON 备份到 data 目录（Shift+点击重新选择目录）">导出</button>
       <button class="btn ghost icon" id="btnTheme" title="切换深浅色主题">🌙</button>
@@ -434,12 +434,12 @@ body[data-mode="grid"] #readerView { display: none; }
       <button class="x-btn" data-close="dataOverlay" title="关闭 (Esc)">×</button>
     </div>
     <div class="data-sec">
-      <h3 class="ds-title">📄 本地文件实时保存</h3>
+      <h3 class="ds-title">📄 本地文件备份（只写不读）</h3>
       <p class="ds-sub" id="fileStatus"></p>
       <div class="ds-actions" id="fileActions"></div>
     </div>
     <div class="data-sec">
-      <h3 class="ds-title">☁️ 云同步（GitHub 私有 Gist）</h3>
+      <h3 class="ds-title">☁️ 唯一数据源（GitHub 私有 Gist）</h3>
       <p class="ds-sub" id="syncStatus"></p>
       <div class="field">
         <label for="gistToken">GitHub Token <span class="opt">只需 gist 权限</span></label>
@@ -450,7 +450,7 @@ body[data-mode="grid"] #readerView { display: none; }
         <input class="inp" id="gistId" type="text" placeholder="创建成功后自动填入" autocomplete="off" spellcheck="false">
       </div>
       <div class="ds-actions" id="gistActions"></div>
-      <p class="ds-hint">创建方法：GitHub → Settings → Developer settings → Personal access tokens → 生成新 Token（勾选 gist 权限），粘贴到上面。Token 只保存在本机浏览器，不会发往 GitHub 以外的任何地方。</p>
+      <p class="ds-hint">数据以云端 Gist 为准：每次打开页面自动拉取云端最新数据，修改后自动推送（有未推送的本地修改时以本地为准推送）。本地文件与历史快照仅作备份，浏览器缓存仅用于离线时快速打开。Token 只保存在本机浏览器，不会发往 GitHub 以外的任何地方。</p>
     </div>
     <div class="data-sec">
       <h3 class="ds-title">🕘 历史快照</h3>
@@ -497,7 +497,7 @@ body[data-mode="grid"] #readerView { display: none; }
 
   /* ================= 基础工具 ================= */
   const $ = (id) => document.getElementById(id);
-  const LS_DATA = 'prompts-site-v1';
+  const LS_DATA = 'prompts-site-v1'; // 仅用于旧版数据迁移（迁完即删，数据不再存 localStorage）
   const LS_THEME = 'prompts-site-theme';
   const LS_MODE = 'prompts-site-mode';
   const LS_TOKEN = 'prompts-site-gist-token';
@@ -569,7 +569,9 @@ body[data-mode="grid"] #readerView { display: none; }
   }
 
   /* ================= 存储 ================= */
-  function loadData() {
+  /* 旧版数据迁移：云端 Gist 是唯一数据源，数据不再写 localStorage。
+     本函数只在「IndexedDB 缓存为空且 localStorage 有旧数据」的首次启动时读取一次，迁完即删 */
+  function loadLegacyData() {
     try {
       const raw = localStorage.getItem(LS_DATA);
       if (raw) {
@@ -588,7 +590,7 @@ body[data-mode="grid"] #readerView { display: none; }
           return { prompts, categories: cats, tombstones, catEvents };
         }
       }
-    } catch (e) { console.warn('读取本地数据失败', e); }
+    } catch (e) { console.warn('读取旧版本地数据失败', e); }
     return null;
   }
   /* 统一的数据载体：落盘文件、云同步、快照共用同一格式 */
@@ -602,16 +604,30 @@ body[data-mode="grid"] #readerView { display: none; }
       catEvents: state.catEvents || []
     };
   }
-  /* 仅写 localStorage（页面加载时用，不触发文件/云同步） */
-  function persistLocal() {
+  /* 数据缓存：写入 IndexedDB（仅离线兜底/快速首屏，云端 Gist 才是唯一数据源）。
+     用链式 promise 保证多次连续保存的写入顺序 */
+  let cacheExportedAt = 0;  // 本地数据的时间戳（dataPayload.exportedAt）
+  let lastPushedAt = 0;      // 已成功推送到云端的数据时间戳
+  let cacheChain = Promise.resolve();
+  async function loadCache() {
+    if (!IDB_OK) return null;
     try {
-      const p = dataPayload();
-      delete p.exportedAt;
-      localStorage.setItem(LS_DATA, JSON.stringify(p));
-    } catch (e) {
-      toast('保存失败：本地存储空间不足或被禁用');
-      console.warn(e);
-    }
+      const p = await idbGet('cache', 'current');
+      if (p && Array.isArray(p.prompts)) {
+        cacheExportedAt = Date.parse(p.exportedAt) || 0;
+        lastPushedAt = cacheExportedAt;
+        return p;
+      }
+    } catch (e) { console.warn('读取数据缓存失败', e); }
+    return null;
+  }
+  function persistLocal() {
+    if (!IDB_OK) return cacheChain;
+    const p = dataPayload();
+    const t = Date.parse(p.exportedAt) || 0;
+    if (t > cacheExportedAt) cacheExportedAt = t;
+    cacheChain = cacheChain.then(() => idbPut('cache', p, 'current')).catch((e) => console.warn('数据缓存写入失败', e));
+    return cacheChain;
   }
   /* 用户修改数据后的完整保存：本地 + 实时落盘 + 快照 + 云同步 */
   function save() {
@@ -631,11 +647,12 @@ body[data-mode="grid"] #readerView { display: none; }
   function idb() {
     if (!dbPromise) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
+        const req = indexedDB.open(DB_NAME, 2);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'id' });
           if (!db.objectStoreNames.contains('handles')) db.createObjectStore('handles');
+          if (!db.objectStoreNames.contains('cache')) db.createObjectStore('cache'); // 数据缓存（离线兜底，云端才是唯一数据源）
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => { dbPromise = null; reject(req.error); };
@@ -816,12 +833,7 @@ body[data-mode="grid"] #readerView { display: none; }
       const rec = await idbGet('snapshots', id);
       if (!rec || !rec.data) { toast('找不到这份快照'); return; }
       snapshot('恢复历史版本前', true); // 先把当前状态存档，可反悔
-      const parsed = rec.data;
-      state.prompts = (Array.isArray(parsed.prompts) ? parsed.prompts : []).filter((x) => x && typeof x === 'object').map(normalize);
-      state.categories = Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : DEFAULT_CATEGORIES.slice();
-      state.tombstones = Array.isArray(parsed.tombstones) ? parsed.tombstones : [];
-      state.catEvents = Array.isArray(parsed.catEvents) ? parsed.catEvents : [];
-      syncCategories();
+      adoptData(rec.data); // 整体替换为快照内容（恢复后随 save 推送云端，云端随之更新）
       save(); render();
       closeOverlay('dataOverlay');
       toast(`已恢复到 ${fmtTime(rec.ts)} 的版本`);
@@ -890,16 +902,18 @@ body[data-mode="grid"] #readerView { display: none; }
     const arr = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.prompts) ? parsed.prompts : null);
     if (!arr) return null;
     return {
+      exportedAt: parsed.exportedAt || '',
       prompts: arr.filter((x) => x && typeof x === 'object').map(normalize),
       categories: (parsed && Array.isArray(parsed.categories) ? parsed.categories : []).filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim().slice(0, 16)),
       tombstones: (parsed && Array.isArray(parsed.tombstones) ? parsed.tombstones : []).filter((t) => t && typeof t.id === 'string' && Number.isFinite(t.updatedAt)).map((t) => ({ id: t.id, updatedAt: t.updatedAt })),
       catEvents: (parsed && Array.isArray(parsed.catEvents) ? parsed.catEvents : []).filter((e) => e && typeof e.name === 'string' && Number.isFinite(e.ts)).map((e) => ({ name: e.name, deleted: !!e.deleted, ts: e.ts }))
     };
   }
-  async function gistPush() {
+  async function gistPush(keepalive) {
     const { gistId } = gistConfig();
     const res = await gh('/gists/' + encodeURIComponent(gistId), {
       method: 'PATCH',
+      keepalive: !!keepalive, // 页面关闭前尽力推送
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         description: 'Prompt 收集站数据备份（勿删）',
@@ -907,61 +921,37 @@ body[data-mode="grid"] #readerView { display: none; }
       })
     });
     if (!res.ok) throw ghErr(res);
+    lastPushedAt = cacheExportedAt;
   }
-  /* 拉取远端 → 按 updatedAt 逐条合并（含软删除与墓碑） */
-  function mergeRemote(remote) {
-    let added = 0, updated = 0, dropped = 0;
-    const localTomb = new Map((state.tombstones || []).map((t) => [t.id, t.updatedAt]));
-    const map = new Map(state.prompts.map((p) => [p.id, p]));
-    // 远端墓碑：比本地同 ID 数据新 → 本地也删除
-    remote.tombstones.forEach((t) => {
-      const exist = map.get(t.id);
-      if (exist && t.updatedAt > exist.updatedAt) {
-        state.prompts = state.prompts.filter((x) => x.id !== t.id);
-        map.delete(t.id); dropped++;
-      }
-      const lt = localTomb.get(t.id);
-      if (!lt || t.updatedAt > lt) localTomb.set(t.id, t.updatedAt);
-    });
-    // 远端数据合并：同 ID 取较新，本机已彻底删除的（墓碑）不复活
-    remote.prompts.forEach((it) => {
-      const lt = localTomb.get(it.id);
-      if (lt && lt >= it.updatedAt) return;
-      const exist = map.get(it.id);
-      if (exist) {
-        if (it.updatedAt > exist.updatedAt) {
-          Object.assign(exist, it);
-          if (it.deletedAt === undefined) delete exist.deletedAt;
-          updated++;
-        }
-      } else {
-        state.prompts.push(it); map.set(it.id, it); added++;
-      }
-    });
-    /* 分类删除事件（墓碑）先于远端分类合并生效，避免本机删掉的分类被远端旧数据“复活” */
-    const catChanged = mergeCatEvents(remote); // 注意不能用 || 连接：两步都必须执行
-    if (applyCatEvents()) catChanged = true;
-    remote.categories.forEach((c) => { if (!state.categories.includes(c) && !isCatDeleted(c)) state.categories.push(c); });
-    state.tombstones = [...localTomb.entries()].map(([id, updatedAt]) => ({ id, updatedAt }));
-    return { changed: added + updated + dropped > 0 || catChanged, added, updated, dropped };
-  }
+  /* 唯一数据源同步：云端 Gist 为准，不做逐条合并。
+     · 云端不旧于本地缓存 → 拉取并整体替换（多设备间以云端为准）
+     · 本地比云端新（上次未推送完）或云端为空 → 本地整体覆盖云端（最后保存者胜）
+     覆盖/替换前都会先留快照兜底，误覆盖可从「历史快照」恢复 */
   async function syncNow(manual) {
-    if (!gistReady()) { if (manual) toast('请先填写 Token 并创建或绑定 Gist'); return; }
+    if (!gistReady()) { if (manual) toast('请先填写 Token 并创建或绑定 Gist（云端为唯一数据源）'); return; }
     if (syncing) { if (manual) toast('正在同步中，请稍候'); return; }
     syncing = true; setSync('syncing');
+    let did = '已从云端拉取最新数据';
     try {
       const remote = await gistPull();
-      let changed = false, res = { added: 0, updated: 0 };
-      if (remote && (remote.prompts.length || remote.tombstones.length)) {
-        res = mergeRemote(remote);
-        changed = res.changed;
-        if (changed) { syncCategories(); persistLocal(); render(); if ($('categoryOverlay').classList.contains('open')) renderCategoryManager(); }
+      const remoteAt = remote ? (Date.parse(remote.exportedAt) || 0) : 0;
+      const hasPending = cacheExportedAt > lastPushedAt; // 本地有未推送到云端的修改
+      if (remote && !hasPending) {
+        snapshot('云端数据覆盖本地前', true); // 兜底留档：若本地有未同步的修改，可从这里找回
+        adoptData(remote);
+        const at = remoteAt || Date.now();
+        cacheExportedAt = at; lastPushedAt = at;
+        const p = dataPayload(); p.exportedAt = new Date(at).toISOString();
+        cacheChain = cacheChain.then(() => idbPut('cache', p, 'current'));
+        render(); refreshOpenOverlays();
+      } else {
+        await gistPush();
+        did = '已将本地数据推送到云端';
       }
-      await gistPush();
       lastSyncAt = Date.now();
       try { localStorage.setItem(LS_LASTSYNC, String(lastSyncAt)); } catch (e) {}
       setSync('ok');
-      if (manual) toast(changed ? `同步完成：新增 ${res.added} 条，更新 ${res.updated} 条` : '同步完成，云与本机一致 ✓');
+      if (manual) toast(did + ' ✓');
     } catch (e) {
       setSync('error');
       if (manual) toast('同步失败：' + (e.message || '网络错误'));
@@ -971,7 +961,7 @@ body[data-mode="grid"] #readerView { display: none; }
   function scheduleSync() {
     if (!gistReady()) return;
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => syncNow(false), 30000); // 修改后 30 秒静默推送
+    syncTimer = setTimeout(() => syncNow(false), 8000); // 修改后 8 秒静默推送
   }
   function setSync(s) {
     syncStatus = s;
@@ -1535,7 +1525,7 @@ body[data-mode="grid"] #readerView { display: none; }
   /* ================= 分类管理（增 / 删 / 改名） ================= */
   /* ---- 分类变更日志 ----
      记录每个分类最近一次「创建 / 删除」事件。删除分类不留任何痕迹时，
-     云同步 mergeRemote 会把远端旧数据里的分类合并回来，导致删掉的分类“自动复活”。 */
+     云端旧数据拉取替换回来时，已删除的分类会跟着“复活”。 */
   function catEventOf(name) {
     return (state.catEvents || []).find((e) => e && e.name === name) || null;
   }
@@ -1563,19 +1553,28 @@ body[data-mode="grid"] #readerView { display: none; }
     });
     return changed;
   }
-  /* 合并远端分类事件：同名取 ts 较大者（跨设备并发创建/删除时，后发生的事件胜出） */
-  function mergeCatEvents(remote) {
-    let changed = false;
-    (remote && Array.isArray(remote.catEvents) ? remote.catEvents : []).forEach((re) => {
-      if (!re || typeof re.name !== 'string' || !Number.isFinite(re.ts)) return;
-      const local = catEventOf(re.name);
-      if (!local || re.ts > local.ts) {
-        state.catEvents = (state.catEvents || []).filter((e) => e && e.name !== re.name);
-        state.catEvents.push({ name: re.name, deleted: !!re.deleted, ts: re.ts });
-        changed = true;
-      }
-    });
-    return changed;
+  /* 整体替换本地数据（云端拉取 / 快照恢复 / 旧数据迁移共用）：
+     唯一数据源模式下不做逐条合并，直接以传入数据为准 */
+  function adoptData(parsed) {
+    state.prompts = (Array.isArray(parsed.prompts) ? parsed.prompts : []).filter((x) => x && typeof x === 'object').map(normalize);
+    state.categories = Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : DEFAULT_CATEGORIES.slice();
+    state.tombstones = Array.isArray(parsed.tombstones) ? parsed.tombstones : [];
+    state.catEvents = Array.isArray(parsed.catEvents) ? parsed.catEvents : [];
+    applyCatEvents(); // 应用分类删除事件（墓碑）
+    syncCategories();
+    // 回收站 30 天自动清理（清理即彻底删除，写入墓碑）
+    const expireCut = Date.now() - 30 * 86400000;
+    const expired = trashedPrompts().filter((p) => (p.deletedAt || 0) < expireCut);
+    if (expired.length) {
+      expired.forEach((p) => state.tombstones.push({ id: p.id, updatedAt: p.deletedAt }));
+      state.prompts = state.prompts.filter((p) => !expired.includes(p));
+    }
+    pruneTombstones();
+  }
+  /* 云端拉取替换数据后：刷新正开着的弹层，避免界面与数据不一致 */
+  function refreshOpenOverlays() {
+    if ($('categoryOverlay').classList.contains('open')) renderCategoryManager();
+    if ($('trashOverlay').classList.contains('open')) renderTrash();
   }
 
   function syncCategories() {
@@ -1856,35 +1855,35 @@ body[data-mode="grid"] #readerView { display: none; }
     else { dot.style.display = 'none'; return; }
     dot.className = 'dot ' + cls;
     dot.style.display = '';
-    $('btnData').title = (fileState === 'ok' ? '本地文件：已绑定 ✓' : '本地文件：未绑定') + ' / ' +
-      (syncStatus === 'ok' ? '云同步：已同步 ✓' : syncStatus === 'syncing' ? '云同步：进行中…' : syncStatus === 'error' ? '云同步：上次失败' : '云同步：未启用') +
+    $('btnData').title = (fileState === 'ok' ? '本地备份：已绑定 ✓' : '本地备份：未绑定') + ' / ' +
+      (syncStatus === 'ok' ? '云端数据源：已同步 ✓' : syncStatus === 'syncing' ? '云端数据源：对齐中…' : syncStatus === 'error' ? '云端数据源：上次失败' : '云端数据源：未启用') +
       '（点击打开数据保护）';
   }
   function renderDataOverlay() {
     if (!$('dataOverlay')) return;
-    // 本地文件区
+    // 本地文件区（仅备份）
     const fs = $('fileStatus'), fa = $('fileActions');
     if (!FS_API) {
-      fs.textContent = '当前浏览器不支持文件实时保存（需 Chrome / Edge）。建议开启下方云同步作为替代。';
+      fs.textContent = '当前浏览器不支持文件备份（需 Chrome / Edge）。云端 Gist 仍是唯一数据源，不受影响。';
       fa.innerHTML = '';
     } else if (!fileHandle) {
-      fs.textContent = '未绑定。绑定一个本地 JSON 文件后，每次修改都会自动写回磁盘——浏览器数据被清空也不会丢，迁移时拷贝该文件即可。';
-      fa.innerHTML = '<button class="btn sm primary" id="btnBindFile" type="button">绑定数据文件</button>';
+      fs.textContent = '未绑定。绑定一个本地 JSON 文件后，每次修改都会自动写一份到磁盘做备份（只写不读，数据以云端 Gist 为准）。';
+      fa.innerHTML = '<button class="btn sm primary" id="btnBindFile" type="button">绑定备份文件</button>';
     } else if (fileState === 'need-perm') {
       fs.textContent = `已绑定「${fileHandle.name}」，需要重新授权一次写入权限（浏览器安全要求，授权后记住选择即可）。`;
       fa.innerHTML = '<button class="btn sm primary" id="btnFileAuth" type="button">重新授权</button><button class="btn sm" id="btnFileUnbind" type="button">解除绑定</button>';
     } else {
-      fs.textContent = `已绑定「${fileHandle.name}」，每次修改自动写入` + (lastFileWrite ? `；最近写入 ${fmtTime(lastFileWrite)}` : '') + (fileWriteError ? `；上次写入失败：${fileWriteError}` : '') + '。';
+      fs.textContent = `备份至「${fileHandle.name}」，每次修改自动写入` + (lastFileWrite ? `；最近写入 ${fmtTime(lastFileWrite)}` : '') + (fileWriteError ? `；上次写入失败：${fileWriteError}` : '') + '。';
       fa.innerHTML = '<button class="btn sm" id="btnFileWrite" type="button">立即写入</button><button class="btn sm" id="btnFileUnbind" type="button">解除绑定</button>';
     }
-    // 云同步区
+    // 云端数据源区
     const cfg = gistConfig();
     $('gistToken').value = cfg.token;
     $('gistId').value = cfg.gistId;
     $('syncStatus').textContent = {
-      off: '未启用。填写 Token 后点击「创建并绑定」，数据会自动同步到你的 GitHub 私有 Gist。',
-      syncing: '正在同步…',
-      ok: `已同步 ✓ 上次：${fmtTime(lastSyncAt)}`,
+      off: '未启用。填写 Token 并创建后，云端 Gist 即为唯一数据源：打开页面自动拉取最新数据，修改自动推送。',
+      syncing: '正在与云端对齐…',
+      ok: `云端为唯一数据源 ✓ 上次同步：${fmtTime(lastSyncAt)}`,
       error: '上次同步失败，请检查网络或 Token 是否有效。'
     }[syncStatus];
     $('gistActions').innerHTML = (cfg.token && cfg.gistId)
@@ -2278,35 +2277,35 @@ body[data-mode="grid"] #readerView { display: none; }
   }
 
   /* ================= 启动 ================= */
-  function init() {
+  async function init() {
     let theme = 'light';
     try { theme = localStorage.getItem(LS_THEME) || 'light'; } catch (e) {}
     applyTheme(theme);
 
-    const stored = loadData();
-    if (stored === null) {
-      // 首次打开：载入示例，方便直接上手
+    /* 数据加载：云端 Gist 是唯一数据源。
+       1) 先读 IndexedDB 缓存（离线兜底/快速首屏）
+       2) 缓存为空时迁移旧版 localStorage 数据（迁完即删，数据不再存 localStorage）
+       3) 都没有 → 全新用户，载入示例 */
+    let src = await loadCache();
+    let legacy = false;
+    if (!src) {
+      const lg = loadLegacyData();
+      if (lg) { src = lg; legacy = true; }
+    }
+    if (src) adoptData(src);
+    else {
       state.categories = DEFAULT_CATEGORIES.slice();
       state.prompts = samplePrompts();
       state.tombstones = [];
       state.catEvents = [];
+    }
+    if (legacy) {
+      // 迁移：本地数据视为待推送状态，启动同步时整体覆盖云端，避免被云端旧数据覆盖
+      cacheExportedAt = Date.now(); lastPushedAt = 0;
+      persistLocal().then(() => { try { localStorage.removeItem(LS_DATA); } catch (e) {} });
     } else {
-      state.categories = stored.categories && stored.categories.length ? stored.categories : DEFAULT_CATEGORIES.slice();
-      state.prompts = stored.prompts; // 旧版字段已在 normalize 中迁移
-      state.tombstones = stored.tombstones || [];
-      state.catEvents = stored.catEvents || [];
+      persistLocal();
     }
-    applyCatEvents(); // 应用分类删除事件（兼容旧备份里残留的已删分类）
-    syncCategories();
-    // 回收站 30 天自动清理（清理即彻底删除，写入墓碑）
-    const expireCut = Date.now() - 30 * 86400000;
-    const expired = trashedPrompts().filter((p) => (p.deletedAt || 0) < expireCut);
-    if (expired.length) {
-      expired.forEach((p) => state.tombstones.push({ id: p.id, updatedAt: p.deletedAt }));
-      state.prompts = state.prompts.filter((p) => !expired.includes(p));
-    }
-    pruneTombstones();
-    persistLocal();
 
     let mode = 'grid';
     try { mode = localStorage.getItem(LS_MODE) === 'reader' ? 'reader' : 'grid'; } catch (e) {}
@@ -2321,8 +2320,14 @@ body[data-mode="grid"] #readerView { display: none; }
     restoreFileHandle().then(() => updateDataDot()).catch(() => {});
     restoreExportDir().catch(() => {});
     initSnapState();
-    // 已配置云同步：启动 3 秒后自动拉取合并（静默）
-    if (gistReady()) setTimeout(() => syncNow(false), 3000);
+    // 已配置云端：启动后立即对齐（云端更新→拉取替换；本地有未推送修改→推送）
+    if (gistReady()) setTimeout(() => syncNow(false), 600);
+    // 空闲时定期对齐云端（本地无未推送修改才会拉取，多设备保持一致）
+    setInterval(() => { if (gistReady() && !syncing) syncNow(false); }, 3 * 60 * 1000);
+    // 关页前尽力推送未同步的修改（keepalive 请求，不保证成功；快照/本地文件仍有兜底）
+    window.addEventListener('pagehide', () => {
+      if (gistReady() && !syncing && cacheExportedAt > lastPushedAt) { try { gistPush(true); } catch (e) {} }
+    });
   }
 
   init();
