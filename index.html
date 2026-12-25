@@ -413,18 +413,6 @@ body[data-mode="grid"] #readerView { display: none; }
   </div>
 </div>
 
-<!-- 删除确认 -->
-<div class="overlay" id="confirmOverlay">
-  <div class="modal small" role="dialog" aria-modal="true">
-    <h2 id="confirmTitle">删除确认</h2>
-    <p class="sub" id="confirmMsg" style="margin-top:8px"></p>
-    <div class="modal-actions">
-      <button class="btn" data-close="confirmOverlay">取消</button>
-      <button class="btn danger solid" id="btnConfirmOk">确认删除</button>
-    </div>
-  </div>
-</div>
-
 <!-- 导入确认 -->
 <div class="overlay" id="importOverlay">
   <div class="modal small" role="dialog" aria-modal="true">
@@ -485,6 +473,18 @@ body[data-mode="grid"] #readerView { display: none; }
     <div class="modal-actions">
       <button class="btn danger" id="btnTrashClear" type="button" style="margin-right:auto">清空回收站</button>
       <button class="btn" data-close="trashOverlay">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 删除确认（置于所有会弹出它的弹层之后，确保层级在其上） -->
+<div class="overlay" id="confirmOverlay">
+  <div class="modal small" role="dialog" aria-modal="true">
+    <h2 id="confirmTitle">删除确认</h2>
+    <p class="sub" id="confirmMsg" style="margin-top:8px"></p>
+    <div class="modal-actions">
+      <button class="btn" data-close="confirmOverlay">取消</button>
+      <button class="btn danger solid" id="btnConfirmOk">确认删除</button>
     </div>
   </div>
 </div>
