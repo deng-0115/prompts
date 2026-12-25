@@ -355,7 +355,7 @@ body[data-mode="grid"] #readerView { display: none; }
       <h2 id="editorTitle">新增 Prompt</h2>
       <button class="x-btn" data-close="editorOverlay" title="关闭 (Esc)">×</button>
     </div>
-    <p class="sub">在内容里写 <code>{变量名}</code>（如 <code>{主题}</code>），复制时会弹出填空框。</p>
+    <p class="sub">在内容里写 <code>{变量名}</code>（如 <code>{主题}</code>、<code>{角色（职业）}</code>），变量名支持中文、字母、数字及大多数字符（不含 <code>{ }</code> 和引号），复制时会弹出填空框。</p>
     <div class="field">
       <label for="fTitle">标题</label>
       <input class="inp" id="fTitle" type="text" placeholder="给这条 Prompt 起个好认的名字" maxlength="120" autocomplete="off">
@@ -517,8 +517,9 @@ body[data-mode="grid"] #readerView { display: none; }
     return (nl > 0 ? c.slice(0, nl) : c).trim() || p.title;
   };
 
-  /* {变量名} 识别：支持中文、字母、数字、下划线、连字符、空格，长度 1~30 */
-  const VAR_RE = /\{([\u4e00-\u9fa5A-Za-z0-9_\- ]{1,30})\}/g;
+  /* {变量名} 识别：除 { } 换行和引号外的大多数字符都支持（含中文标点、@、/、：等），长度 1~50；
+     排除引号是为了避免把提示词里的 JSON/代码片段（如 {"key": "value"}）误认成变量 */
+  const VAR_RE = /\{([^{}\r\n"'`]{1,50})\}/g;
   function getVars(content) {
     const out = [];
     let m;
