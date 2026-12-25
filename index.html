@@ -955,7 +955,7 @@ body[data-mode="grid"] #readerView { display: none; }
       if (remote && (remote.prompts.length || remote.tombstones.length)) {
         res = mergeRemote(remote);
         changed = res.changed;
-        if (changed) { syncCategories(); persistLocal(); render(); }
+        if (changed) { syncCategories(); persistLocal(); render(); if ($('categoryOverlay').classList.contains('open')) renderCategoryManager(); }
       }
       await gistPush();
       lastSyncAt = Date.now();
@@ -1581,6 +1581,13 @@ body[data-mode="grid"] #readerView { display: none; }
   function syncCategories() {
     let changed = false;
     state.prompts.forEach((p) => {
+      /* 已删除的分类（墓碑）不因 Prompt 引用而复活：Prompt 改归到兜底分类 */
+      if (isCatDeleted(p.category)) {
+        const fb = state.categories.includes('其他') ? '其他' : (state.categories[0] || '其他');
+        if (!state.categories.includes(fb)) state.categories.push(fb);
+        if (p.category !== fb) { p.category = fb; changed = true; }
+        return;
+      }
       if (!state.categories.includes(p.category)) { state.categories.push(p.category); changed = true; }
     });
     if (!state.categories.length) { state.categories = ['其他']; changed = true; }
@@ -1806,6 +1813,7 @@ body[data-mode="grid"] #readerView { display: none; }
         }
       });
     }
+    applyCatEvents(); // 清掉备份里已删除分类的引用（墓碑），防止旧分类复活（覆盖/合并都需要）
     syncCategories();
     save();
     closeOverlay('importOverlay');
@@ -1830,6 +1838,7 @@ body[data-mode="grid"] #readerView { display: none; }
     const fresh = samples.filter((s) => !sig.has(sigOf(s)));
     if (!fresh.length) { toast('示例 Prompt 已经在列表里了'); return; }
     state.prompts = fresh.concat(state.prompts);
+    applyCatEvents(); // 示例分类若已被删除（墓碑），示例改归兜底分类，不复活旧分类
     syncCategories();
     save();
     render();
@@ -1925,6 +1934,12 @@ body[data-mode="grid"] #readerView { display: none; }
     if (!p) return;
     delete p.deletedAt;
     p.updatedAt = Date.now();
+    /* 原分类已被删除时不回原分类，改到兜底分类，避免已删分类被 syncCategories 复活 */
+    if (!state.categories.includes(p.category) || isCatDeleted(p.category)) {
+      const fb = state.categories.includes('其他') ? '其他' : (state.categories[0] || '其他');
+      if (!state.categories.includes(fb)) state.categories.push(fb);
+      p.category = fb;
+    }
     save(); renderTrash(); render();
     toast(`已恢复「${p.title}」`);
   }
