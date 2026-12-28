@@ -274,6 +274,13 @@ body[data-mode="grid"] #readerView { display: none; }
 .tr-title { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tr-sub { font-size: 12px; color: var(--faint); margin-top: 1px; }
 
+/* ---------- 访客只读模式（未配置 Token：隐藏一切修改入口） ---------- */
+.ro-tag { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--pill-bg); border-radius: 999px; padding: 7px 13px; white-space: nowrap; }
+body.ro #btnNew, body.ro #btnImport { display: none; }
+body.ro #manageCatBtn, body.ro .pill[data-cat="__trash"] { display: none; }
+body.ro .fav-btn, body.ro [data-action="edit"], body.ro [data-action="del"] { display: none; }
+body.ro #rdEditBtn, body.ro #rdFavBtn { display: none; }
+
 /* ---------- Toast ---------- */
 #toasts { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 300; align-items: center; pointer-events: none; }
 .toast { background: #2b2b28; color: #fff; padding: 9px 16px; border-radius: 10px; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .22); animation: toastIn .2s ease-out; max-width: 90vw; }
@@ -318,6 +325,7 @@ body[data-mode="grid"] #readerView { display: none; }
       <button class="btn ghost" id="btnImport" title="从 JSON 备份文件导入">导入</button>
       <button class="btn ghost" id="btnExport" title="导出全部 Prompt 为 JSON 备份到 data 目录（Shift+点击重新选择目录）">导出</button>
       <button class="btn ghost icon" id="btnTheme" title="切换深浅色主题">🌙</button>
+      <span class="ro-tag" id="roTag" style="display:none" title="访客只读模式：可浏览、搜索、复制；站长在「数据」面板填入 Token 后即可编辑">👁 只读</span>
       <button class="btn primary" id="btnNew" title="新增 Prompt (Ctrl+N)">＋ 新增</button>
     </div>
   </header>
@@ -439,18 +447,18 @@ body[data-mode="grid"] #readerView { display: none; }
       <div class="ds-actions" id="fileActions"></div>
     </div>
     <div class="data-sec">
-      <h3 class="ds-title">☁️ 唯一数据源（GitHub 私有 Gist）</h3>
+      <h3 class="ds-title">☁️ 唯一数据源（GitHub Gist 云端）</h3>
       <p class="ds-sub" id="syncStatus"></p>
       <div class="field">
         <label for="gistToken">GitHub Token <span class="opt">只需 gist 权限</span></label>
         <input class="inp" id="gistToken" type="password" placeholder="github_pat_… 或 ghp_…" autocomplete="off" spellcheck="false">
       </div>
       <div class="field">
-        <label for="gistId">Gist ID <span class="opt">留空可由系统自动创建</span></label>
-        <input class="inp" id="gistId" type="text" placeholder="创建成功后自动填入" autocomplete="off" spellcheck="false">
+        <label for="gistId">Gist ID <span class="opt">已内置在页面中，一般无需填写</span></label>
+        <input class="inp" id="gistId" type="text" placeholder="留空使用页面内置的 Gist" autocomplete="off" spellcheck="false">
       </div>
       <div class="ds-actions" id="gistActions"></div>
-      <p class="ds-hint">数据以云端 Gist 为准：每次打开页面自动拉取云端最新数据，修改后自动推送（有未推送的本地修改时以本地为准推送）。本地文件与历史快照仅作备份，浏览器缓存仅用于离线时快速打开。Token 只保存在本机浏览器，不会发往 GitHub 以外的任何地方。</p>
+      <p class="ds-hint">数据以云端 Gist 为唯一数据源：所有人打开页面都会自动拉取云端最新数据，免登录、只读；只有在本机填入 Token 的浏览器（站长）才能修改并推送，且推送只发生在本机真实修改过数据之后，云端数据绝不会被空数据覆盖。浏览器缓存仅用于离线时快速打开。Token 只保存在本机浏览器，不会发往 GitHub 以外的任何地方。</p>
     </div>
     <div class="data-sec">
       <h3 class="ds-title">🕘 历史快照</h3>
@@ -504,6 +512,9 @@ body[data-mode="grid"] #readerView { display: none; }
   const LS_GISTID = 'prompts-site-gist-id';
   const LS_LASTSYNC = 'prompts-site-last-sync';
   const LS_AUTOBACKUP = 'prompts-site-autobackup-day';
+  const LS_DIRTY = 'prompts-site-unsaved'; // 本机存在未推送的真实修改（防意外覆盖云端的兜底标记）
+  /* 站点云端数据源：内置 Gist ID（访客免登录只读的基础）。编辑权限由 Token 决定 */
+  const SITE_GIST_ID = '0e02a07711ece07e8797e32c253d0cdb';
   /* 初始分类，之后可在「管理分类」中自由增删改 */
   const DEFAULT_CATEGORIES = ['写作辅助', '文章/报告', 'IT/编程', 'AI', '语言/翻译', '效率工具', '教育/学生', '企业职能', '营销/运营', '创意/绘图', '产品/设计', '数据分析', '角色扮演', '求职/面试', '生活/情感', '其他'];
   const MAIN_COUNT = 4; // 顶部只直接展示 Prompt 数量最多的前 4 个类别（再多会被右侧搜索栏挤换行），其余收进「更多分类」
@@ -609,6 +620,11 @@ body[data-mode="grid"] #readerView { display: none; }
   let cacheExportedAt = 0;  // 本地数据的时间戳（dataPayload.exportedAt）
   let lastPushedAt = 0;      // 已成功推送到云端的数据时间戳
   let cacheChain = Promise.resolve();
+  /* 未同步的真实修改：只有用户主动编辑过数据才会置位（并持久化，防关页丢失）。
+     云端有数据但本地从未修改时绝不推送 —— 从根本上杜绝空数据覆盖云端 */
+  let dataDirty = false;
+  const markDirty = () => { dataDirty = true; try { localStorage.setItem(LS_DIRTY, '1'); } catch (e) {} };
+  const clearDirty = () => { dataDirty = false; try { localStorage.removeItem(LS_DIRTY); } catch (e) {} };
   async function loadCache() {
     if (!IDB_OK) return null;
     try {
@@ -632,6 +648,7 @@ body[data-mode="grid"] #readerView { display: none; }
   /* 用户修改数据后的完整保存：本地 + 实时落盘 + 快照 + 云同步 */
   function save() {
     pruneTombstones();
+    markDirty(); // 只有真实修改过才允许后续推送到云端
     persistLocal();
     scheduleFileWrite();
     snapshot('自动保存', false);
@@ -871,27 +888,31 @@ body[data-mode="grid"] #readerView { display: none; }
   function gistConfig() {
     let token = '', gistId = '';
     try { token = localStorage.getItem(LS_TOKEN) || ''; gistId = localStorage.getItem(LS_GISTID) || ''; } catch (e) {}
-    return { token: token.trim(), gistId: gistId.trim() };
+    /* Gist ID 优先取本机保存的（换绑用），否则用页面内置的站点 Gist（访客也能匿名读取） */
+    return { token: token.trim(), gistId: gistId.trim() || SITE_GIST_ID };
   }
-  const gistReady = () => { const c = gistConfig(); return !!(c.token && c.gistId); };
+  const gistReady = () => { const c = gistConfig(); return !!(c.token && c.gistId); }; // 站长：可读可写
+  const hasCloud = () => !!gistConfig().gistId; // 任何访客都能凭 ID 匿名拉取
+  const readOnly = () => !gistConfig().token;   // 未配置 Token = 访客只读
 
   async function gh(path, opts) {
     const c = gistConfig();
+    const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    if (c.token) headers['Authorization'] = 'Bearer ' + c.token; // 无 Token（访客）时匿名请求，同样可读 Gist
     return fetch('https://api.github.com' + path, Object.assign({}, opts, {
-      headers: Object.assign({
-        'Authorization': 'Bearer ' + c.token,
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28'
-      }, (opts && opts.headers) || {})
+      headers: Object.assign(headers, (opts && opts.headers) || {})
     }));
   }
   function ghErr(res) {
-    if (res.status === 401 || res.status === 403) return new Error('Token 无效或缺少 gist 权限');
-    if (res.status === 404) return new Error('Gist 不存在或 Token 无权访问');
+    if (res.status === 401 || res.status === 403) return gistConfig().token
+      ? new Error('Token 无效或缺少 gist 权限')
+      : new Error('GitHub 匿名请求受限（限流），稍后自动重试');
+    if (res.status === 404) return new Error('Gist 不存在，请检查 Gist ID');
     return new Error('GitHub 接口错误 ' + res.status);
   }
   async function gistPull() {
     const { gistId } = gistConfig();
+    if (!gistId) return null;
     const res = await gh('/gists/' + encodeURIComponent(gistId), { method: 'GET' });
     if (res.status === 404) return null;
     if (!res.ok) throw ghErr(res);
@@ -911,42 +932,55 @@ body[data-mode="grid"] #readerView { display: none; }
   }
   async function gistPush(keepalive) {
     const { gistId } = gistConfig();
+    const payload = JSON.stringify(dataPayload());
     const res = await gh('/gists/' + encodeURIComponent(gistId), {
       method: 'PATCH',
       keepalive: !!keepalive, // 页面关闭前尽力推送
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        description: 'Prompt 收集站数据备份（勿删）',
-        files: { [GIST_FILE]: { content: JSON.stringify(dataPayload()) } }
+        description: 'Prompt 收集站数据（云端唯一数据源，勿删）',
+        files: { [GIST_FILE]: { content: payload } }
       })
     });
     if (!res.ok) throw ghErr(res);
-    lastPushedAt = cacheExportedAt;
+    lastPushedAt = Date.parse(JSON.parse(payload).exportedAt) || Date.now();
   }
   /* 唯一数据源同步：云端 Gist 为准，不做逐条合并。
-     · 云端不旧于本地缓存 → 拉取并整体替换（多设备间以云端为准）
-     · 本地比云端新（上次未推送完）或云端为空 → 本地整体覆盖云端（最后保存者胜）
-     覆盖/替换前都会先留快照兜底，误覆盖可从「历史快照」恢复 */
+     · 拉取：任何人（含未登录访客）都自动拉取云端最新数据
+     · 推送：仅限配置了 Token 的浏览器（站长），且仅当本地存在用户真实修改过、
+       尚未同步的数据（dataDirty）且比云端新时才推送 —— 空数据/纯缓存绝不覆盖云端
+     · 云端较新时以云端覆盖本地（丢弃本地未同步修改前先留快照兜底，可找回） */
   async function syncNow(manual) {
-    if (!gistReady()) { if (manual) toast('请先填写 Token 并创建或绑定 Gist（云端为唯一数据源）'); return; }
+    const cfg = gistConfig();
+    if (!cfg.gistId) { if (manual) toast('尚未绑定云端 Gist'); return; }
     if (syncing) { if (manual) toast('正在同步中，请稍候'); return; }
     syncing = true; setSync('syncing');
     let did = '已从云端拉取最新数据';
     try {
       const remote = await gistPull();
       const remoteAt = remote ? (Date.parse(remote.exportedAt) || 0) : 0;
-      const hasPending = cacheExportedAt > lastPushedAt; // 本地有未推送到云端的修改
-      if (remote && !hasPending) {
-        snapshot('云端数据覆盖本地前', true); // 兜底留档：若本地有未同步的修改，可从这里找回
-        adoptData(remote);
-        const at = remoteAt || Date.now();
+      if (remote && (!dataDirty || remoteAt >= cacheExportedAt || !cfg.token)) {
+        // 云端为准：整体替换本地（内容没变就不重绘，避免访客阅读时页面闪烁）
+        const sigBefore = snapSig();
+        if (dataDirty) snapshot('云端数据覆盖本地前', true); // 丢弃未同步修改前先留档
+        const pruned = adoptData(remote); // 顺带清理无引用、无创建记录的残留分类
+        let at = remoteAt || Date.now();
+        if (pruned && cfg.token && !dataDirty) {
+          // 云端残留过空分类：站长端把清理后的干净数据回写云端（幂等，下次拉取不会再变）
+          try { await gistPush(); at = lastPushedAt; did = '已拉取云端数据并清理了残留的空分类'; } catch (e) { console.warn('清理空分类回写云端失败', e); }
+        }
         cacheExportedAt = at; lastPushedAt = at;
+        clearDirty();
         const p = dataPayload(); p.exportedAt = new Date(at).toISOString();
         cacheChain = cacheChain.then(() => idbPut('cache', p, 'current'));
-        render(); refreshOpenOverlays();
-      } else {
+        if (snapSig() !== sigBefore) { render(); refreshOpenOverlays(); }
+      } else if (cfg.token && dataDirty) {
+        // 站长本地有真实修改且比云端新（或云端为空）→ 推送
         await gistPush();
-        did = '已将本地数据推送到云端';
+        clearDirty();
+        did = '已将修改推送到云端';
+      } else {
+        did = '云端暂无数据';
       }
       lastSyncAt = Date.now();
       try { localStorage.setItem(LS_LASTSYNC, String(lastSyncAt)); } catch (e) {}
@@ -990,7 +1024,7 @@ body[data-mode="grid"] #readerView { display: none; }
       lastSyncAt = Date.now();
       try { localStorage.setItem(LS_LASTSYNC, String(lastSyncAt)); } catch (e) {}
       setSync('ok');
-      toast('已创建私有 Gist 并完成首次同步 ✓');
+      toast('已创建 Gist 并完成首次同步 ✓');
       renderDataOverlay();
     } catch (e) {
       setSync('error');
@@ -1002,58 +1036,18 @@ body[data-mode="grid"] #readerView { display: none; }
     const token = ($('gistToken').value || '').trim();
     const id = ($('gistId').value || '').trim();
     try { localStorage.setItem(LS_TOKEN, token); localStorage.setItem(LS_GISTID, id); } catch (e) {}
-    if (!token || !id) { toast('设置已保存。两项都填写后即可开启同步'); renderDataOverlay(); return; }
-    toast('设置已保存，正在验证…');
+    applyPermissions(); render();
+    if (!token) { toast('未填写 Token，保持只读模式（可浏览、搜索、复制）'); renderDataOverlay(); return; }
+    if (!gistConfig().gistId) { toast('已保存。还缺少 Gist ID（页面未内置且未填写）'); renderDataOverlay(); return; }
+    toast('已保存，正在验证…');
     syncNow(true);
   }
   function gistDisconnect() {
-    try { localStorage.removeItem(LS_TOKEN); localStorage.removeItem(LS_GISTID); } catch (e) {}
+    try { localStorage.removeItem(LS_TOKEN); } catch (e) {}
     setSync('off');
-    toast('已断开云同步');
+    applyPermissions(); render();
+    toast('已退出编辑模式，当前为只读');
     renderDataOverlay();
-  }
-
-  /* ================= 示例数据 ================= */
-  function samplePrompts() {
-    const now = Date.now();
-    const raw = [
-      {
-        title: '代码审查专家', category: 'IT/编程', favorite: true,
-        content: '你是一位经验丰富的 {编程语言} 高级工程师，请对下面的代码进行严格审查。\n\n审查重点：\n1. 正确性：是否存在逻辑错误、边界条件遗漏\n2. 性能：是否有不必要的开销或可优化的热点\n3. 可读性：命名、结构、注释是否清晰\n4. 安全性：是否存在注入、越权等风险\n\n请按以下格式输出：\n- 问题列表（按严重程度排序，标注位置与原因）\n- 改进建议\n- 重构后的完整代码\n\n代码如下：\n{代码内容}'
-      },
-      {
-        title: '文章摘要与要点提炼', category: '文章/报告', favorite: true,
-        content: '请阅读下面的文章，并帮我提炼信息：\n\n1. 用 3 句话概括全文核心观点\n2. 列出 5 条关键要点（每条不超过 30 字）\n3. 提取文中有价值的金句或数据（最多 3 条）\n4. 指出作者可能忽略的反面视角\n\n文章内容：\n{文章正文}'
-      },
-      {
-        title: '小红书爆款文案', category: '营销/运营', favorite: false,
-        content: '你是一位擅长小红书爆款笔记的文案策划。请为「{产品名称}」写 3 篇不同风格的小红书文案。\n\n产品卖点：{核心卖点}\n目标人群：{目标人群}\n\n要求：\n- 标题要有吸引力，带 emoji，不超过 20 字\n- 正文口语化、有真实体验感，分点排版\n- 结尾附 5 个相关话题标签\n- 避免夸大宣传和违禁词'
-      },
-      {
-        title: 'Midjourney 电影感摄影', category: '创意/绘图', favorite: false,
-        content: '{主体}，{场景}，电影感构图，{光线描述}，浅景深，35mm 镜头，胶片颗粒质感，低饱和电影色调，细节丰富，8k --ar 16:9 --style raw\n\n（提示：把花括号里的内容换成你的画面描述再发送）'
-      },
-      {
-        title: '苏格拉底式导师', category: '教育/学生', favorite: true,
-        content: '从现在开始，你是一位苏格拉底式的导师，帮助我深入理解「{学习主题}」。\n\n规则：\n1. 不要直接给出答案，而是通过提问引导我思考\n2. 每次只问一个问题，等我回答后再继续\n3. 当我理解有偏差时，指出矛盾并追问\n4. 当我给出合理答案时，给予简短肯定并推进到下一层\n\n请先用一句话说明你打算如何带我入门，然后提出第一个问题。'
-      },
-      {
-        title: 'SQL 优化助手', category: 'IT/编程', favorite: false,
-        content: '你是数据库性能优化专家。请分析下面这条 SQL 的性能问题并给出优化方案。\n\n表结构：\n{表结构}\n\nSQL：\n{SQL语句}\n\n请输出：\n1. 慢在哪里（逐条指出问题）\n2. 优化后的 SQL\n3. 建议创建的索引及理由\n4. 优化前后的预期差异'
-      },
-      {
-        title: '地道英文翻译润色', category: '语言/翻译', favorite: false,
-        content: '请将下面的中文翻译为自然、地道的英文，要求：\n- 不要逐字直译，符合母语者的表达习惯\n- 保持原文语气（{语气要求}）\n- 专业术语使用行业通用译法\n- 给出 2 个不同风格的版本，并说明各自适用的场景\n\n原文：\n{中文原文}'
-      },
-      {
-        title: '周报生成助手', category: '效率工具', favorite: false,
-        content: '请根据我这周的零散记录，整理成一份结构清晰的周报。\n\n本周记录：\n{工作记录}\n\n要求：\n- 分为「本周完成」「关键成果与数据」「问题与风险」「下周计划」四个部分\n- 用词简洁专业，避免流水账\n- 对零散事项做归类合并，提炼价值点\n- 总字数控制在 400 字以内'
-      }
-    ];
-    return raw.map((p, i) => normalize(Object.assign({}, p, {
-      createdAt: now - (raw.length - i) * 86400000,
-      updatedAt: now - (raw.length - i) * 3600000
-    })));
   }
 
   /* ================= 渲染 ================= */
@@ -1076,7 +1070,7 @@ body[data-mode="grid"] #readerView { display: none; }
       .slice(0, MAIN_COUNT)
       .map((x) => x.c);
     const mainSet = new Set(main);
-    const hidden = cats.filter((c) => !mainSet.has(c));
+    const hidden = cats.filter((c) => counts[c] > 0 && !mainSet.has(c)); // 空分类不进「更多分类」
     const inCat = (c) => state.view === 'category' && state.category === c;
     let html = `<button class="pill${state.view === 'all' ? ' active' : ''}" data-cat="__all" type="button">全部</button>`;
     html += `<button class="pill${state.view === 'fav' ? ' active' : ''}" data-cat="__fav" type="button">⭐ 收藏</button>`;
@@ -1137,7 +1131,8 @@ body[data-mode="grid"] #readerView { display: none; }
 
   function emptyHTML(hasAny) {
     if (!hasAny) {
-      return `<div class="empty"><div class="eicon">🗂️</div><h3>还没有 Prompt</h3><p>点击右上角「＋ 新增」创建第一条，也可以先载入示例找找感觉。</p><div class="empty-actions"><button class="btn primary" data-action="empty-new">＋ 新增第一条 Prompt</button><button class="btn" data-action="load-samples">载入示例 Prompt</button></div></div>`;
+      if (readOnly()) return `<div class="empty"><div class="eicon">🗂️</div><h3>暂无 Prompt 数据</h3><p>云端暂无内容，或正在从云端加载（网络恢复后会自动重试）。</p></div>`;
+      return `<div class="empty"><div class="eicon">🗂️</div><h3>还没有 Prompt</h3><p>点击右上角「＋ 新增」创建第一条 Prompt。</p><div class="empty-actions"><button class="btn primary" data-action="empty-new">＋ 新增第一条 Prompt</button></div></div>`;
     }
     return `<div class="empty"><div class="eicon">🔍</div><h3>没有匹配的结果</h3><p>换个关键词，或者清除当前的筛选条件再试试。</p><div class="empty-actions"><button class="btn" data-action="clear-filters">清除筛选</button></div></div>`;
   }
@@ -1557,11 +1552,12 @@ body[data-mode="grid"] #readerView { display: none; }
      唯一数据源模式下不做逐条合并，直接以传入数据为准 */
   function adoptData(parsed) {
     state.prompts = (Array.isArray(parsed.prompts) ? parsed.prompts : []).filter((x) => x && typeof x === 'object').map(normalize);
-    state.categories = Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : DEFAULT_CATEGORIES.slice();
+    state.categories = Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : [];
     state.tombstones = Array.isArray(parsed.tombstones) ? parsed.tombstones : [];
     state.catEvents = Array.isArray(parsed.catEvents) ? parsed.catEvents : [];
     applyCatEvents(); // 应用分类删除事件（墓碑）
     syncCategories();
+    const pruned = pruneEmptyCategories(); // 清理无 Prompt 引用、也无创建记录的残留分类（示例数据遗留）
     // 回收站 30 天自动清理（清理即彻底删除，写入墓碑）
     const expireCut = Date.now() - 30 * 86400000;
     const expired = trashedPrompts().filter((p) => (p.deletedAt || 0) < expireCut);
@@ -1570,6 +1566,7 @@ body[data-mode="grid"] #readerView { display: none; }
       state.prompts = state.prompts.filter((p) => !expired.includes(p));
     }
     pruneTombstones();
+    return pruned;
   }
   /* 云端拉取替换数据后：刷新正开着的弹层，避免界面与数据不一致 */
   function refreshOpenOverlays() {
@@ -1591,6 +1588,15 @@ body[data-mode="grid"] #readerView { display: none; }
     });
     if (!state.categories.length) { state.categories = ['其他']; changed = true; }
     return changed;
+  }
+  /* 清理残留分类：没有任何 Prompt 引用（含回收站里的）、也没有「创建/重命名」记录（catEvent）
+     的分类一律移除 —— 示例数据遗留的默认分类没有创建记录，会被清掉；
+     用户主动新建的空分类有创建记录，会保留 */
+  function pruneEmptyCategories() {
+    const before = state.categories.join('\u0000');
+    state.categories = state.categories.filter((c) => state.prompts.some((p) => p.category === c) || catEventOf(c));
+    if (before && !state.categories.length) state.categories = ['其他']; // 兜底：全清空时至少留一个可编辑分类
+    return state.categories.join('\u0000') !== before;
   }
 
   function openCategoryManager() {
@@ -1831,17 +1837,14 @@ body[data-mode="grid"] #readerView { display: none; }
     render();
   }
 
-  function loadSamples() {
-    const samples = samplePrompts();
-    const sig = new Set(activePrompts().map(sigOf));
-    const fresh = samples.filter((s) => !sig.has(sigOf(s)));
-    if (!fresh.length) { toast('示例 Prompt 已经在列表里了'); return; }
-    state.prompts = fresh.concat(state.prompts);
-    applyCatEvents(); // 示例分类若已被删除（墓碑），示例改归兜底分类，不复活旧分类
-    syncCategories();
-    save();
-    render();
-    toast(`已载入 ${fresh.length} 条示例 Prompt`);
+  /* ================= 权限：访客只读 / 站长可编辑 ================= */
+  /* 编辑权限完全由「本机浏览器是否存有有效 Token」决定：访客免登录只读（隐藏一切修改入口），
+     站长在「数据」面板填入 Token 后即为编辑模式；写入由 GitHub API 鉴权保证 */
+  function applyPermissions() {
+    const ro = readOnly();
+    document.body.classList.toggle('ro', ro);
+    const tag = $('roTag');
+    if (tag) tag.style.display = ro ? '' : 'none';
   }
 
   /* ================= 数据保护中心 / 回收站 UI ================= */
@@ -1881,14 +1884,16 @@ body[data-mode="grid"] #readerView { display: none; }
     $('gistToken').value = cfg.token;
     $('gistId').value = cfg.gistId;
     $('syncStatus').textContent = {
-      off: '未启用。填写 Token 并创建后，云端 Gist 即为唯一数据源：打开页面自动拉取最新数据，修改自动推送。',
+      off: hasCloud()
+        ? (cfg.token ? '已配置。打开页面自动拉取云端最新数据，修改自动推送。' : '只读模式 ✓ 自动拉取云端公开数据；在下方填入 Token 并保存即可成为站长（可编辑）。')
+        : '页面未内置 Gist ID：请站长填写 Token 并创建或绑定 Gist。',
       syncing: '正在与云端对齐…',
-      ok: `云端为唯一数据源 ✓ 上次同步：${fmtTime(lastSyncAt)}`,
-      error: '上次同步失败，请检查网络或 Token 是否有效。'
+      ok: `云端为唯一数据源 ✓ 上次同步：${fmtTime(lastSyncAt)}` + (cfg.token ? '' : '（只读）'),
+      error: '上次同步失败：' + (cfg.token ? '请检查网络或 Token 是否有效。' : '网络波动或 GitHub 限流，稍后自动重试。')
     }[syncStatus];
-    $('gistActions').innerHTML = (cfg.token && cfg.gistId)
-      ? '<button class="btn sm primary" id="btnGistSync" type="button">立即同步</button><button class="btn sm" id="btnGistSave" type="button">保存设置</button><button class="btn sm danger" id="btnGistDisconnect" type="button">断开</button>'
-      : '<button class="btn sm primary" id="btnGistCreate" type="button">创建并绑定私有 Gist</button>';
+    $('gistActions').innerHTML = cfg.token
+      ? '<button class="btn sm primary" id="btnGistSync" type="button">立即同步</button><button class="btn sm" id="btnGistSave" type="button">保存设置</button><button class="btn sm danger" id="btnGistDisconnect" type="button">退出编辑</button>'
+      : '<button class="btn sm primary" id="btnGistSave" type="button">保存 Token 解锁编辑</button>' + (hasCloud() ? '' : '<button class="btn sm" id="btnGistCreate" type="button">创建并绑定 Gist</button>');
   }
   async function renderSnapList() {
     const box = $('snapList');
@@ -2104,6 +2109,7 @@ body[data-mode="grid"] #readerView { display: none; }
         return;
       }
       const action = btn.dataset.action;
+      if (readOnly() && action !== 'copy' && action !== 'clear-filters') return; // 访客只读
       const card = btn.closest('.card');
       const id = card ? card.dataset.id : null;
       if (action === 'copy') startCopy(id, btn);
@@ -2111,7 +2117,6 @@ body[data-mode="grid"] #readerView { display: none; }
       else if (action === 'edit') openEditor(id);
       else if (action === 'del') askDelete(id);
       else if (action === 'empty-new') openEditor(null);
-      else if (action === 'load-samples') loadSamples();
       else if (action === 'clear-filters') clearFilters();
     };
     $('cardGrid').addEventListener('click', onAction);
@@ -2265,6 +2270,7 @@ body[data-mode="grid"] #readerView { display: none; }
       }
       if (mod && (e.key === 'n' || e.key === 'N')) {
         if (document.querySelector('.overlay.open')) return;
+        if (readOnly()) return; // 访客只读，不开编辑器
         e.preventDefault();
         openEditor(null);
         return;
@@ -2282,10 +2288,11 @@ body[data-mode="grid"] #readerView { display: none; }
     try { theme = localStorage.getItem(LS_THEME) || 'light'; } catch (e) {}
     applyTheme(theme);
 
-    /* 数据加载：云端 Gist 是唯一数据源。
-       1) 先读 IndexedDB 缓存（离线兜底/快速首屏）
+    /* 数据加载：云端 Gist 是唯一数据源（不再内置任何示例数据）。
+       1) 先读 IndexedDB 缓存（离线兜底/快速首屏），并恢复「未推送修改」标记
        2) 缓存为空时迁移旧版 localStorage 数据（迁完即删，数据不再存 localStorage）
-       3) 都没有 → 全新用户，载入示例 */
+       3) 都没有 → 空状态，等待从云端拉取填充 */
+    try { dataDirty = localStorage.getItem(LS_DIRTY) === '1'; } catch (e) {}
     let src = await loadCache();
     let legacy = false;
     if (!src) {
@@ -2295,13 +2302,13 @@ body[data-mode="grid"] #readerView { display: none; }
     if (src) adoptData(src);
     else {
       state.categories = DEFAULT_CATEGORIES.slice();
-      state.prompts = samplePrompts();
+      state.prompts = [];
       state.tombstones = [];
       state.catEvents = [];
     }
     if (legacy) {
       // 迁移：本地数据视为待推送状态，启动同步时整体覆盖云端，避免被云端旧数据覆盖
-      cacheExportedAt = Date.now(); lastPushedAt = 0;
+      cacheExportedAt = Date.now(); lastPushedAt = 0; markDirty();
       persistLocal().then(() => { try { localStorage.removeItem(LS_DATA); } catch (e) {} });
     } else {
       persistLocal();
@@ -2311,6 +2318,7 @@ body[data-mode="grid"] #readerView { display: none; }
     try { mode = localStorage.getItem(LS_MODE) === 'reader' ? 'reader' : 'grid'; } catch (e) {}
     applyMode(mode);
 
+    applyPermissions();
     bindEvents();
     render();
 
@@ -2320,13 +2328,13 @@ body[data-mode="grid"] #readerView { display: none; }
     restoreFileHandle().then(() => updateDataDot()).catch(() => {});
     restoreExportDir().catch(() => {});
     initSnapState();
-    // 已配置云端：启动后立即对齐（云端更新→拉取替换；本地有未推送修改→推送）
-    if (gistReady()) setTimeout(() => syncNow(false), 600);
-    // 空闲时定期对齐云端（本地无未推送修改才会拉取，多设备保持一致）
-    setInterval(() => { if (gistReady() && !syncing) syncNow(false); }, 3 * 60 * 1000);
+    // 已连接云端（访客免登录也可匿名拉取）：启动后立即对齐（有未推送修改的站长则推送）
+    if (hasCloud()) setTimeout(() => syncNow(false), 600);
+    // 空闲时定期对齐云端：访客自动拉取最新数据，站长无未推送修改时也只拉取
+    setInterval(() => { if (hasCloud() && !syncing) syncNow(false); }, 3 * 60 * 1000);
     // 关页前尽力推送未同步的修改（keepalive 请求，不保证成功；快照/本地文件仍有兜底）
     window.addEventListener('pagehide', () => {
-      if (gistReady() && !syncing && cacheExportedAt > lastPushedAt) { try { gistPush(true); } catch (e) {} }
+      if (gistReady() && !syncing && dataDirty) { try { gistPush(true); } catch (e) {} }
     });
   }
 
