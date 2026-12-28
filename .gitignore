@@ -1,0 +1,3 @@
+# 本地数据备份（含全部 Prompt 内容，仓库公开，不入库）
+prompts-backup-*.json
+data/
